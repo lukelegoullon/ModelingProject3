@@ -14,12 +14,12 @@ DUMMY_BRAKE = -1
 # Update this, shuld change based on speed
 # SAFE_TAILGATE = 3 * SPEED_LIMIT
 
+# For non threatening braking and acceleration, we will have instant driver reactions. 
+BRAKE_TRIGGER = 0.3
 ## Braking class
 class Braking: 
     def __init__(self, init_time):
-        self.is_braking = False
 
-        self.curr_braking = 0
         # Once a decision to brake is made, we start tracking braking times and corresponding brake amounts.
         self.react_times = []
         self.brake_amts = []
@@ -47,6 +47,7 @@ class Behavior:
     max_accel: float
     max_brake: float
     brake_coeff: float
+    startup_time: float
 
 # Average driving reaction time in real-world conditions is about 1-1.5 seconds, with median around 0.6 for pure natural reflexes and 1-1.5 when taking into account perception + decision + motor
 # FUTURE WORK: I bet that reaction time changes based on the threat, like if the person slams on their breaks right in front of you, reaction time decreases from normal conditions. 
@@ -64,7 +65,8 @@ AVERAGE = Behavior(
     pass_aggro_score=50,
     max_accel = 4, #CHANGE
     max_brake=8, #CHANGE
-    brake_coeff=4 #CHANGE
+    brake_coeff=4, #CHANGE
+    startup_time = 1.2 #Time taken to start accelerating
 )
 
 CAUTIOUS = Behavior(
@@ -79,7 +81,8 @@ CAUTIOUS = Behavior(
     pass_aggro_score=20,
     max_accel = 4, #CHANGE
     max_brake=8, #CHANGE
-    brake_coeff=6 #CHANGE
+    brake_coeff=6, #CHANGE
+    startup_time = 1.0 #Time taken to start accelerating
 )
 
 DANGEROUS = Behavior(
@@ -94,7 +97,8 @@ DANGEROUS = Behavior(
     pass_aggro_score=90,
     max_accel = 4, #CHANGE
     max_brake=8, #CHANGE
-    brake_coeff=2 #CHANGE
+    brake_coeff=2, #CHANGE
+    startup_time = 0.6 #Time taken to start accelerating
 )
 
 # Trying to prevent cars phasing by giving each driver a desired headway time rather than distance
@@ -172,48 +176,60 @@ class Driver(ContinuousSpaceAgent):
         self.reaction_time = self.get_reaction_time(self.ttc, self.gap)
 
         # Compute acceleration given leading vehicle
-        self.accel = self.compute_acceleration(self.ttc, self.gap, self.reaction_time)
+        accel_amt = self.compute_acceleration(self.ttc, self.gap, self.reaction_time)
+        
+        # If we are currently braking or we need to brake
+        if accel_amt < -BRAKE_TRIGGER or self.braking is not None:
+            self.accel = self.track_brake_amount(self.model.sim_time, self.reaction_time, accel_amt)
+        else:
+            self.accel = accel_amt
+            self.braking = None
         return
  
      # Call this method each time step ONLY if we need decide to brake
     # Inputs:
     # model_time -- in the time stepping function pass model.time here
-    # dt -- length of each time step
-    # ttc - time to collision, helps get reaction time and brake amount
-    def get_brake_amount(self, model_time,dt, ttc, gap):
+    # If accelerating, we go by "startup_time", if braking, go by "reaction time"
+    def track_brake_amount(self, model_time, react_time, accel_amt):
 
-        brake_amount = 0
         # If we just registered that we need to brake, we have to create a new braking object.  
-        if self.braking == None:
+        if self.braking is None:
 
             # Here model_time will be the initial brake time
             self.braking = Braking(model_time)
-            # We will not have reacted by this point, so return 0
-            return 0
 
-        # Get current react time and brake amount based on the perceived threat in this time step. 
-        react_time = self.get_reaction_time(ttc, gap)
-        brake_amount = self.compute_acceleration( ttc, gap, react_time)
+        
+        self.braking.brake_amts.append(accel_amt)
+        if accel_amt >= 0:
+            self.braking.react_times.append(self.behavior.startup_time)
+            self.braking.act_times.append(model_time + self.behavior.startup_time)
+        else:
+            self.braking.react_times.append(react_time)   
+            self.braking.act_times.append(model_time + react_time)
 
-        # 
-        self.braking.brake_amts.append(brake_amount)
-        self.braking.react_times.append(react_time)
-        self.braking.act_times.append(self.braking.init_time + dt*react_time)
+        # To prevent acceleration in the middle of braking, we need to add this check
+        # If we are told to accelerate based on reaction/startup times, but there is still some breaking being perceived,
+        # Do not accelerate:
+        # Get all the indices reactions that are "due" by this time
+        due = [k for k, t in enumerate(self.braking.act_times) if model_time >= t]
 
-        # Get the min activation time and its index -- this will be used to decide if we have reacted by the time step in order to brake
-        min_act = min(self.braking.act_times)
+        # We only accelerate if there are no "due" brakes. Otherwise, we brake. 
+        # Gets all indices of reactions that are allowed -- braking. 
+        allowed = [k for k in due
+           if self.braking.brake_amts[k] < 0
+           or not any(a < 0 for a in self.braking.brake_amts[:k])]
 
-        # activation time index
-        i = self.braking.act_times.index(min(self.braking.act_times))
+        if not(len(allowed) == 0):
+            j = allowed[-1]
+            self.accel = self.braking.brake_amts[j]
+            del self.braking.act_times[:j+1]
+            del self.braking.brake_amts[:j+1]
+            del self.braking.react_times[:j+1]
 
-        #if we have reached a time to react
-        if model_time >= self.braking.act_times[i]:
-            self.braking.curr_braking = self.braking.brake_amts[i]
-            self.braking.act_times.pop(i)
-            self.braking.brake_amts.pop(i)
-            self.braking.react_times.pop(i)
-
-        return self.braking.curr_braking
+        # End the braking event if we only need to accelerate -- The more dire braking event is over
+        if self.accel >= 0 and all(a >= -BRAKE_TRIGGER for a in self.braking.brake_amts):
+            self.braking = None
+        return self.accel
 
 
     # Forward Euler Integration + Kinematic bicycle model, as found here: https://github.com/winstxnhdw/KinematicBicycleModel/blob/main/README.md
@@ -225,7 +241,6 @@ class Driver(ContinuousSpaceAgent):
 
 
         
-    # https://www.geeksforgeeks.org/dsa/find-two-rectangles-overlap/
     # Assume the two cars are travelling the same direction.
     # AI generated function here -- to handle torus
     def check_collision(self, other):
@@ -240,38 +255,7 @@ class Driver(ContinuousSpaceAgent):
         y_overlap = abs(dy) <= (self.width + other.width) / 2
 
         return x_overlap and y_overlap
-    # def check_collision(self, other):
 
-    #     if self.pos[0] < other.pos[0]:
-    #     if self.travel_dir > 0:
-    #         x1_min = self.back_right[0]
-    #         x1_max = self.front_right[0]
-
-    #         x2_min = other.back_right[0]
-    #         x2_max = other.front_right[0]
-
-    #     else: 
-    #         x1_min = self.front_right[0]
-    #         x1_max = self.back_right[0]
-
-    #         x2_min = other.front_right[0]
-    #         x2_max = other.back_right[0]
-
-    #     if x1_min > x2_max or x2_min > x1_max:
-    #         return False
-
-    #     y1_min = min(self.front_right[1], self.front_left[1])
-    #     y2_min = min(other.front_right[1], other.front_left[1])
-
-    #     y1_max = max(self.front_right[1], self.front_left[1])
-    #     y2_max = max(other.front_right[1], other.front_left[1])
-        
-
-    #     if y1_min > y2_max or y2_min > y1_max:
-    #         return False
-
-    #     return True
-        
 
     def colliding(self):
         colliding_vehicles = []
@@ -373,7 +357,7 @@ class Driver(ContinuousSpaceAgent):
         s_star = max(s_star, b.dist_threshold)
 
         a = b.max_accel * (1 - (v / b.desired_speed) ** 4 - (s_star / gap) ** 2)
-        return max(a, -b.max_brake * 2)  # allow emergency braking beyond comfortable
+        return max(a, -b.max_brake)  # allow emergency braking beyond comfortable- LUKE elimated the max_brake*2 because it exceed car capabilities
 
 if __name__ == "__main__":
     print('hi')
