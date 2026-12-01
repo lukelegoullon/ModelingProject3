@@ -123,6 +123,7 @@ from matplotlib.ticker import FuncFormatter
 from mesa.visualization import SolaraViz, make_plot_component
 from mesa.visualization.utils import update_counter
 
+from driver import DANGEROUS
 from driver import SPEED_LIMIT
 from model import TrafficModel, LANE_WIDTH
 
@@ -135,6 +136,8 @@ NORM = Normalize(vmin=0, vmax=SPEED_LIMIT + 15)  # fastest behavior's desired sp
 BEHAVIOR_EDGE = {"DANGEROUS": "red", "AVERAGE": "black", "CAUTIOUS": "blue"}
 
 DEFAULTS = {"length": 500, "num_lanes": 1, "num_drivers": 30, "t_step": 0.1}
+
+NORM = Normalize(vmin=0, vmax=DANGEROUS.desired_speed)
 
 
 def draw_road(ax, model, xmin, xmax, min_car_len=0.0, label_ids=False):
@@ -260,10 +263,36 @@ model_params = {
 traffic_model = TrafficModel(rng=42, **DEFAULTS)
 
 SpeedPlot = make_plot_component("mean_speed")
+CollisionPlot = make_plot_component({"n_collisions": "tab:red", "n_collided_cars": "tab:orange"})
+BehaviorSpeed = make_plot_component({"speed_DANGEROUS": "tab:red",
+                                     "speed_AVERAGE": "tab:blue",
+                                     "speed_CAUTIOUS": "tab:green"})
+WavePlot   = make_plot_component({"speed_std": "tab:purple"})
+MinGapPlot = make_plot_component({"min_gap": "tab:brown"})
+MinTTCPlot = make_plot_component({"min_ttc": "tab:pink"})
+
+def HeadwayHistogram(model):
+    """Time gaps (bumper gap / speed) right now, vs the 3 s rule of thumb."""
+    update_counter.get()
+    fig = Figure(figsize=(6, 3))
+    ax = fig.subplots()
+    tg = [a.gap / a.velo for a in model.agents
+          if not a.collided and a.velo > 1.0 and np.isfinite(a.gap)]
+    if tg:
+        ax.hist(tg, bins=np.linspace(0, 6, 25), color="tab:blue", edgecolor="white")
+    ax.axvline(3.0, color="k", linestyle="--", label="3 s rule of thumb")
+    ax.set_xlabel("Time gap (s)")
+    ax.set_ylabel("Cars")
+    ax.legend(fontsize=8)
+    return solara.FigureMatplotlib(fig, format="png", bbox_inches="tight")
+
+#will likely be *VERY* slow, so we can trim and use only the plots we actually want!
+used_comps=[FullRoadView, FollowView, SpaceTimeView, SpeedPlot,
+            BehaviorSpeed, CollisionPlot, MinGapPlot, MinTTCPlot, HeadwayHistogram]
 
 page = SolaraViz(
     traffic_model,
-    components=[FullRoadView, FollowView, SpaceTimeView, SpeedPlot],
+    components=used_comps,
     model_params=model_params,
     name="Ring-road with no ramps",
     play_interval=100,

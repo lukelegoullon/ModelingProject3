@@ -17,7 +17,7 @@ DUMMY_BRAKE = -1
 # SAFE_TAILGATE = 3 * SPEED_LIMIT
 
 # For non threatening braking and acceleration, we will have instant driver reactions. 
-BRAKE_TRIGGER = 0.3
+BRAKE_TRIGGER = 0.1
 
 LANE_WIDTH = 3.6576
 
@@ -51,7 +51,7 @@ class Behavior:
     pass_aggro_score: float
     max_accel: float
     max_brake: float
-    comfort_decel: float   
+    brake_coeff: float   
     startup_time: float
 
     @property
@@ -67,13 +67,13 @@ AVERAGE = Behavior(
     "AVERAGE",
     SPEED_LIMIT + 5*MPH, #DO WE NEED TO FIX THIS FOR SI UNITS?
     dist_threshold=6, #CHANGE
-    reaction_time_max=1.2,
+    reaction_time_max=0.9,
     reaction_time_min=0.5,
     ttc_crit=4.0,
     ttc_sensitivity=1.0,
     tailgating_dist_coeff=3,
     pass_aggro_score=50,
-    max_accel = 4, #CHANGE
+    max_accel = 2, #CHANGE
     max_brake=8, #CHANGE
     brake_coeff=4, #CHANGE
     startup_time = 1.2 #Time taken to start accelerating
@@ -89,7 +89,7 @@ CAUTIOUS = Behavior(
     ttc_sensitivity=1.2,
     tailgating_dist_coeff=1.5*3,
     pass_aggro_score=0,
-    max_accel = 4, #CHANGE
+    max_accel = 2, #CHANGE
     max_brake=8, #CHANGE
     brake_coeff=6, #CHANGE
     startup_time = 1.0 #Time taken to start accelerating
@@ -97,15 +97,15 @@ CAUTIOUS = Behavior(
 
 DANGEROUS = Behavior(
     "DANGEROUS",
-    SPEED_LIMIT + 15*MPH,
+    SPEED_LIMIT + 10*MPH,
     dist_threshold=2, #CHANGE
-    reaction_time_max=1.5,
+    reaction_time_max=1.1,
     reaction_time_min=0.7,
     ttc_crit=2.0,
     ttc_sensitivity=0.8,
-    tailgating_dist_coeff=0.4*3,
+    tailgating_dist_coeff=0.8*3,
     pass_aggro_score=100,
-    max_accel = 4, #CHANGE
+    max_accel = 2, #CHANGE
     max_brake=8, #CHANGE
     brake_coeff=2, #CHANGE
     startup_time = 0.6 #Time taken to start accelerating
@@ -153,7 +153,7 @@ class Driver(ContinuousSpaceAgent):
         self.ttsl = 0
 
     #collect collision data for plotting and registering WHO/what type of driver was at fault
-        def register_collision(self, other):
+    def register_collision(self, other):
         m = self.model
         key = frozenset((self.unique_id, other.unique_id))
         if key not in m.collision_pairs:
@@ -240,6 +240,9 @@ class Driver(ContinuousSpaceAgent):
         # If we are currently braking or we need to brake
         if accel_amt < -BRAKE_TRIGGER or self.braking is not None:
             self.accel = self.track_brake_amount(self.model.sim_time, self.reaction_time, accel_amt)
+            # Stops accelerating before braking is applied
+            if self.braking is not None and accel_amt < 0:
+                self.accel = min(self.accel, 0.0)
         else:
             self.accel = accel_amt
             self.braking = None
