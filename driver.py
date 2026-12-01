@@ -7,7 +7,9 @@ import math
 
 
 # Change this value -- we may want to go to SI units m/s 
-SPEED_LIMIT = 60*0.44
+MPH = 0.44704
+SPEED_LIMIT = 60 * MPH      
+HARD_BRAKE = 4.0            # m/s^2: threshold for a "hard braking" event (for tracking/plotting)
 
 DUMMY_BRAKE = -1
 # Rule of thumb for a safe_tailgating distance is 3 seconds of distance
@@ -40,7 +42,7 @@ class Braking:
 class Behavior:
     name: str
     desired_speed: float
-    dist_threshold: float
+    dist_threshold: float     
     reaction_time_max: float
     reaction_time_min: float
     ttc_crit: float
@@ -49,8 +51,13 @@ class Behavior:
     pass_aggro_score: float
     max_accel: float
     max_brake: float
-    brake_coeff: float
+    comfort_decel: float   
     startup_time: float
+
+    @property
+    def headway(self):
+        # AVERAGE 1.5 s, CAUTIOUS 2.25 s, DANGEROUS 0.6 s
+        return self.tailgating_dist_coeff / 3 * 1.5
 
 # Average driving reaction time in real-world conditions is about 1-1.5 seconds, with median around 0.6 for pure natural reflexes and 1-1.5 when taking into account perception + decision + motor
 # FUTURE WORK: I bet that reaction time changes based on the threat, like if the person slams on their breaks right in front of you, reaction time decreases from normal conditions. 
@@ -58,7 +65,7 @@ class Behavior:
 
 AVERAGE = Behavior(
     "AVERAGE",
-    SPEED_LIMIT + 5, #DO WE NEED TO FIX THIS FOR SI UNITS?
+    SPEED_LIMIT + 5*MPH, #DO WE NEED TO FIX THIS FOR SI UNITS?
     dist_threshold=6, #CHANGE
     reaction_time_max=1.2,
     reaction_time_min=0.5,
@@ -90,7 +97,7 @@ CAUTIOUS = Behavior(
 
 DANGEROUS = Behavior(
     "DANGEROUS",
-    SPEED_LIMIT + 15,
+    SPEED_LIMIT + 15*MPH,
     dist_threshold=2, #CHANGE
     reaction_time_max=1.5,
     reaction_time_min=0.7,
@@ -103,12 +110,6 @@ DANGEROUS = Behavior(
     brake_coeff=2, #CHANGE
     startup_time = 0.6 #Time taken to start accelerating
 )
-
-# Trying to prevent cars phasing by giving each driver a desired headway time rather than distance
-@property
-def desired_headway(self):
-    # AVERAGE 1.5 s, CAUTIOUS 2.25 s, DANGEROUS 0.6 s
-    return self.behavior.tailgating_dist_coeff / 3 * 1.5
 
 # Do the modulus to update the taurus after all collision, ttc checks and everything
 class Driver(ContinuousSpaceAgent):
@@ -151,6 +152,22 @@ class Driver(ContinuousSpaceAgent):
         # Get the amount of time to pass remaining: 
         self.ttsl = 0
 
+    #collect collision data for plotting and registering WHO/what type of driver was at fault
+        def register_collision(self, other):
+        m = self.model
+        key = frozenset((self.unique_id, other.unique_id))
+        if key not in m.collision_pairs:
+            m.collision_pairs.add(key)
+            m.n_collisions += 1
+            if m.first_collision_time is None:
+                m.first_collision_time = m.sim_time
+            # The car behind is the one that failed to stop
+            dx = (other.position[0] - self.position[0]) % m.length
+            rear = self if dx < m.length / 2 else other
+            m.collisions_by_behavior[rear.behavior.name] += 1
+        self.collided = True
+        other.collided = True
+
 
 # COMMENTED FOR MINIMUM SCOPE TEST
         # self.update_bumpers()
@@ -180,17 +197,15 @@ class Driver(ContinuousSpaceAgent):
     # def set_speed(self, new_speed):
     #     self.speed = new_speed
 
+
     # Every driver every time step runs this method. It computes acceleration, checks collision, decides to change lanes, etc.
     def update_state(self):
 
         # Check if we have a collision between cars 
         # We assume that the cars can switch lanes without getting in a collision
         if not self.collided and not self.switching_lanes:
-            colliding_cars = self.colliding()
-
-            for car in colliding_cars:
-                car.collided = True
-                self.collided = True
+            for car in self.colliding():
+                self.register_collision(car)
 
         # If we don't have a collision check for collisions:
         if self.collided:
