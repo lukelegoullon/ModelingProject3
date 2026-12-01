@@ -4,8 +4,6 @@ from dataclasses import dataclass
 import numpy as np
 import math
 
-
-
 # Change this value -- we may want to go to SI units m/s 
 MPH = 0.44704
 SPEED_LIMIT = 60 * MPH      
@@ -168,10 +166,6 @@ class Driver(ContinuousSpaceAgent):
         self.collided = True
         other.collided = True
 
-
-# COMMENTED FOR MINIMUM SCOPE TEST
-        # self.update_bumpers()
-
     @staticmethod
     def mph_to_ms(mph_speed):
         ms = 0.44704 * mph_speed
@@ -196,7 +190,6 @@ class Driver(ContinuousSpaceAgent):
     
     # def set_speed(self, new_speed):
     #     self.speed = new_speed
-
 
     # Every driver every time step runs this method. It computes acceleration, checks collision, decides to change lanes, etc.
     def update_state(self):
@@ -230,6 +223,15 @@ class Driver(ContinuousSpaceAgent):
         # Find leading vehicle
         self.lead_vehicle = self.find_leading_vehicle()
 
+        # If switching lanes, continue switching lanes, else
+        if self.switching_lanes:
+            self.switch_lanes(self.target_lane)
+        else:
+            lane_to_switch = self.passing_decision()
+            if not lane_to_switch == self.lane:
+                self.switch_lanes(lane_to_switch)
+                self.braking = None
+
         # Calculate TTC and gap between leading vehicle 
         self.gap, _,self.ttc = self.compute_ttc(self.lead_vehicle)
         self.reaction_time = self.get_reaction_time(self.ttc, self.gap)
@@ -254,8 +256,36 @@ class Driver(ContinuousSpaceAgent):
     def lanes_occupied(self):
         return {self.lane} if self.target_lane == self.lane else {self.lane, self.target_lane}
     
-    #Dummy function
+
+    # Populated passing_decision function
     def passing_decision(self):
+
+        # No lead vehicle, stay put
+        if self.lead_vehicle is None:
+            return self.lane
+
+        # Not being slowed down
+        if self.lead_vehicle.velo >= self.velo:
+            return self.lane
+
+        candidate_lanes = []
+
+        # Lane to the left
+        if self.lane + 1 < self.model.num_lanes:
+            candidate_lanes.append(self.lane + 1)
+
+        # Lane to the right
+        if self.lane - 1 >= 0:
+            candidate_lanes.append(self.lane - 1)
+
+        # Check each adjacent lane
+        for lane in candidate_lanes:
+
+            safe_lane = self.collision_risk(lane)
+
+            if safe_lane != self.lane:
+                return safe_lane
+
         return self.lane
 
     # Only call if the decision to pass has been made. Pass the target lane found by passing_decision()
@@ -272,14 +302,14 @@ class Driver(ContinuousSpaceAgent):
             self.ttsl = self.ttsl - self.model.time_step
             if self.ttsl <= 0:
                 # Teleport the car 
-                self.position[1] = y_target
+                self.pos[1] = y_target
                 self.switching_lanes = False
                 self.lane = self.target_lane
 
         # If it has not yet indicated that it is switching lanes
         else:
             self.switching_lanes = True
-            self.position[1] = y_mid
+            self.pos[1] = y_mid
 
             # ttsl is the time to switch lanes -- dependent on the passing aggresiveness core and ranges between 2.5 and 5 seconds
             self.ttsl = 5-0.025*self.behavior.pass_aggro_score
@@ -289,9 +319,6 @@ class Driver(ContinuousSpaceAgent):
         # Aggressive: 2-3 secs
         # Average: 3-5 seconds
         # Cautious 5-7 seconds
-
-
-        
 
      # Call this method each time step ONLY if we need decide to brake
     # Inputs:
@@ -338,14 +365,12 @@ class Driver(ContinuousSpaceAgent):
             self.braking = None
         return self.accel
 
-
-    # Forward Euler Integration + Kinematic bicycle model, as found here: https://github.com/winstxnhdw/KinematicBicycleModel/blob/main/README.md
+    # Forward Euler Integration + Kinematic bicycle model, as found here: https://github.com/winstxnhdw/KinematicBicycleModel/blob/main/README.md 
     def move(self):
         dt = self.model.time_step
         self.velo = max(0.0, self.velo + dt * self.accel)
-        x = (self.position[0] + dt * self.travel_dir * self.velo) % self.model.length
-        self.position = np.array([x, self.position[1]])
-
+        x = (self.pos[0] + dt * self.travel_dir * self.velo) % self.model.length
+        self.pos = np.array([x, self.pos[1]])
 
         
     # Assume the two cars are travelling the same direction.
@@ -362,7 +387,6 @@ class Driver(ContinuousSpaceAgent):
         y_overlap = abs(dy) <= (self.width + other.width) / 2
 
         return x_overlap and y_overlap
-
 
     def colliding(self):
         colliding_vehicles = []
@@ -401,7 +425,7 @@ class Driver(ContinuousSpaceAgent):
     
     def bumper_gap(self, lead):
         """Bumper-to-bumper distance on the ring. Negative means overlapping. Moved some logic from compute_ttc here."""
-        gap = (lead.position[0] - self.position[0]) % self.model.length
+        gap = (lead.pos[0] - self.pos[0]) % self.model.length
         return gap - 0.5 * (self.length + lead.length)
     
     # Added definitions for controlling reaction time - TTC calculation
@@ -417,7 +441,6 @@ class Driver(ContinuousSpaceAgent):
             return gap, closing_speed, np.inf
         
         return gap, closing_speed, gap / closing_speed
-
 
         
     # Assign reaction time to driver based on TTC
@@ -472,6 +495,89 @@ class Driver(ContinuousSpaceAgent):
 
         a = b.max_accel * (1 - (v / b.desired_speed) ** 4 - (s_star / gap) ** 2)
         return max(a, -b.max_brake)  # allow emergency braking beyond comfortable- LUKE elimated the max_brake*2 because it exceed car capabilities
+
+    # Function to check neighbors in adjacent lanes
+    def find_lane_neighbors(self, target_lane):
+        front = None
+        rear = None
+
+        front_gap = np.inf
+        rear_gap = np.inf
+
+        for other in self.model.agents:
+
+            if other is self:
+                continue
+
+            if target_lane not in other.lanes_occupied():
+                continue
+
+            dx = other.pos[0] - self.pos[0]
+
+            dx = (dx + self.model.length/2) % self.model.length - self.model.length/2
+
+            if dx > 0:
+
+                if dx < front_gap:
+                    front_gap = dx
+                    front = other
+
+            elif dx < 0:
+
+                rear_dx = abs(dx)
+
+                if rear_dx < rear_gap:
+                    rear_gap = rear_dx
+                    rear = other
+
+        return front, rear
+
+    # Define collision risk function that determines whether it is safe to move into target lane
+    def collision_risk(self, target_lane):
+
+        if target_lane == self.lane:
+            return self.lane
+
+        front, rear = self.find_lane_neighbors(target_lane)
+
+        ttc_limit = self.behavior.ttc_crit
+
+        # Check vehicle ahead
+        if front is not None:
+
+            gap = self.bumper_gap(front)
+
+            if gap <= 0:
+                return self.lane
+
+            dv = self.velo - front.velo
+
+            if dv > 0:
+
+                ttc = gap / dv
+
+                if ttc < ttc_limit:
+                    return self.lane
+
+        # Check vehicle behind
+        if rear is not None:
+
+            gap = (self.pos[0] - rear.pos[0]) % self.model.length
+            gap -= 0.5 * (self.length + rear.length)
+
+            if gap <= 0:
+                return self.lane
+
+            dv = rear.velo - self.velo
+
+            if dv > 0:
+
+                ttc = gap / dv
+
+                if ttc < ttc_limit:
+                    return self.lane
+
+        return target_lane
 
 if __name__ == "__main__":
     print('hi')
