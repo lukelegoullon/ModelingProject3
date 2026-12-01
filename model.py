@@ -32,6 +32,7 @@ class TrafficModel(Model):
         self.length = length
         self.width = num_lanes * LANE_WIDTH #add a .5 meter on each side? +1?
         self.sim_time = 0.0
+        self.n_lane_changes = 0
         self.n_collisions = 0
         self.collision_pairs = set()
         self.first_collision_time = None
@@ -83,16 +84,10 @@ class TrafficModel(Model):
         #         k=num_drivers),
         #     )
         BEHAVIOR_NAMES = ["DANGEROUS", "AVERAGE", "CAUTIOUS"]
-        GAP_CAP, TTC_CAP = 100.0, 20.0     # cap inf so plots stay readable
+        TTC_CAP = 20.0     # cap inf so the plot stays readable
 
         def _active(m):
             return [a for a in m.agents if not a.collided]
-
-        def _min_capped(vals, cap):
-            return float(min(vals + [cap]))
-
-        def _time_gaps(m):
-            return [a.gap / a.velo for a in _active(m) if a.velo > 1.0 and np.isfinite(a.gap)]
 
         def _speed_of(m, name):
             v = [a.velo for a in m.agents if a.behavior.name == name]
@@ -103,27 +98,20 @@ class TrafficModel(Model):
         self.datacollector = DataCollector(
             agent_reporters={
                 "x": lambda a: float(a.position[0]),
-                "lane": lambda a: int(a.position[1] // LANE_WIDTH),
-                "speed": "velo", "accel": "accel", "gap": "gap", "ttc": "ttc",
-                "reaction_time": "reaction_time", "collided": "collided",
+                "lane": lambda a: a.lane,
+                "speed": "velo",
+                "accel": "accel",
+                "gap": "gap",
+                "collided": "collided",
                 "behavior": lambda a: a.behavior.name,
             },
             model_reporters={
-                "n_vehicles": lambda m: len(m.agents),
                 "mean_speed": lambda m: float(np.mean([a.velo for a in m.agents])),
-                "speed_std": lambda m: float(np.std([a.velo for a in m.agents])),
-                "min_speed": lambda m: float(min(a.velo for a in m.agents)),
-                # Collisions
-                "n_collisions": lambda m: m.n_collisions,
-                "n_collided_cars": lambda m: sum(a.collided for a in m.agents),
-                # Traffic flow
-                "density_veh_km": lambda m: 1000 * len(m.agents) / (m.length * m.n_lanes),
                 "flow_veh_hr": lambda m: 3600 * float(np.mean([a.velo for a in m.agents]))
                                         * len(m.agents) / (m.length * m.n_lanes),
-                # Safety (collided cars excluded: their gap/ttc are stale)
-                "min_gap": lambda m: _min_capped([a.gap for a in _active(m)], GAP_CAP),
-                "min_ttc": lambda m: _min_capped([a.ttc for a in _active(m)], TTC_CAP),
-                "mean_time_gap": lambda m: float(np.mean(_time_gaps(m))) if _time_gaps(m) else np.nan,
+                "n_collisions": lambda m: m.n_collisions,
+                "n_lane_changes": lambda m: m.n_lane_changes,
+                "min_ttc": lambda m: float(min([a.ttc for a in _active(m)] + [TTC_CAP])),
                 "n_hard_braking": lambda m: sum(a.accel < -driver.HARD_BRAKE for a in _active(m)),
                 **by_behavior,
             },
@@ -134,8 +122,9 @@ class TrafficModel(Model):
 
     def _record_history(self):
         xs = np.array([a.position[0] for a in self.agents])
+        ys = np.array([a.position[1] for a in self.agents])
         vs = np.array([a.velo for a in self.agents])
-        self.history.append((self.sim_time, xs, vs))
+        self.history.append((self.sim_time, xs, ys, vs))
 
     #MINIMUM SCOPE TEST
     def step(self):

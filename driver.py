@@ -16,6 +16,7 @@ DUMMY_BRAKE = -1
 
 # For non threatening braking and acceleration, we will have instant driver reactions. 
 BRAKE_TRIGGER = 0.1
+MIN_MERGE_GAP = 5.0 # m, minimum bumper gap to the front/rear car in the target lane
 
 LANE_WIDTH = 3.6576
 
@@ -96,12 +97,12 @@ CAUTIOUS = Behavior(
 DANGEROUS = Behavior(
     "DANGEROUS",
     SPEED_LIMIT + 10*MPH,
-    dist_threshold=2, #CHANGE
+    dist_threshold=3, #CHANGE
     reaction_time_max=1.1,
-    reaction_time_min=0.7,
-    ttc_crit=2.0,
+    reaction_time_min=0.6,
+    ttc_crit=3.5,
     ttc_sensitivity=0.8,
-    tailgating_dist_coeff=0.8*3,
+    tailgating_dist_coeff=0.9*3,
     pass_aggro_score=100,
     max_accel = 2, #CHANGE
     max_brake=8, #CHANGE
@@ -173,16 +174,16 @@ class Driver(ContinuousSpaceAgent):
 
     # def update_bumpers(self):
 
-    #     self.front_right = self.pos + [self.travel_dir*self.length / 2, self.width/2]
-    #     self.front_left = self.pos + [self.travel_dir*self.length/2, -self.width/2]
+    #     self.front_right = self.position + [self.travel_dir*self.length / 2, self.width/2]
+    #     self.front_left = self.position + [self.travel_dir*self.length/2, -self.width/2]
 
-    #     self.back_right = self.pos + [-self.travel_dir*self.length/2, self.width/2]
-    #     self.back_left = self.pos + [-self.travel_dir*self.length/2, -self.width/2]
+    #     self.back_right = self.position + [-self.travel_dir*self.length/2, self.width/2]
+    #     self.back_left = self.position + [-self.travel_dir*self.length/2, -self.width/2]
 
     # Get from a point in the driver frame to the frame
     # def inv_kinematics(self,x_loc, y_loc):
     #     yaw = self.yaw
-    #     x,y = self.posistion
+    #     x,y = self.position
     #     rot_mat = np.array([[math.cos(yaw), -math.sin(yaw), x],[math.sin(yaw), math.cos(yaw) ,y], [0,0,1]])
     #     point = rot_mat @ np.array([x_loc, y_loc, 1])
     #     return point[:2]
@@ -206,20 +207,6 @@ class Driver(ContinuousSpaceAgent):
             self.accel = 0
             return 
 
-
-        # If switching lanes, continue switching lanes, else
-        if self.switching_lanes:
-            self.switch_lanes(self.target_lane)
-        else:
-            lane_to_switch = self.passing_decision()
-            if not lane_to_switch == self.lane:
-                self.switch_lanes(lane_to_switch)
-                self.braking = None
-
-        
-            
-            
-
         # Find leading vehicle
         self.lead_vehicle = self.find_leading_vehicle()
 
@@ -232,7 +219,8 @@ class Driver(ContinuousSpaceAgent):
                 self.switch_lanes(lane_to_switch)
                 self.braking = None
 
-        # Calculate TTC and gap between leading vehicle 
+        # Calculate TTC and gap between leading vehicle (must recheck lead vehicle if we changed lanes)
+        self.lead_vehicle = self.find_leading_vehicle()
         self.gap, _,self.ttc = self.compute_ttc(self.lead_vehicle)
         self.reaction_time = self.get_reaction_time(self.ttc, self.gap)
 
@@ -271,7 +259,7 @@ class Driver(ContinuousSpaceAgent):
         candidate_lanes = []
 
         # Lane to the left
-        if self.lane + 1 < self.model.num_lanes:
+        if self.lane + 1 < self.model.n_lanes:
             candidate_lanes.append(self.lane + 1)
 
         # Lane to the right
@@ -302,14 +290,15 @@ class Driver(ContinuousSpaceAgent):
             self.ttsl = self.ttsl - self.model.time_step
             if self.ttsl <= 0:
                 # Teleport the car 
-                self.pos[1] = y_target
+                self.position[1] = y_target
                 self.switching_lanes = False
                 self.lane = self.target_lane
 
         # If it has not yet indicated that it is switching lanes
         else:
             self.switching_lanes = True
-            self.pos[1] = y_mid
+            self.model.n_lane_changes += 1
+            self.position[1] = y_mid
 
             # ttsl is the time to switch lanes -- dependent on the passing aggresiveness core and ranges between 2.5 and 5 seconds
             self.ttsl = 5-0.025*self.behavior.pass_aggro_score
@@ -369,8 +358,8 @@ class Driver(ContinuousSpaceAgent):
     def move(self):
         dt = self.model.time_step
         self.velo = max(0.0, self.velo + dt * self.accel)
-        x = (self.pos[0] + dt * self.travel_dir * self.velo) % self.model.length
-        self.pos = np.array([x, self.pos[1]])
+        x = (self.position[0] + dt * self.travel_dir * self.velo) % self.model.length
+        self.position = np.array([x, self.position[1]])
 
         
     # Assume the two cars are travelling the same direction.
@@ -378,10 +367,10 @@ class Driver(ContinuousSpaceAgent):
     def check_collision(self, other):
         L = self.model.length  # Or your stored road length
 
-        dx = other.pos[0] - self.pos[0]
+        dx = other.position[0] - self.position[0]
         dx = (dx + L/2) % L - L/2
 
-        dy = other.pos[1] - self.pos[1]
+        dy = other.position[1] - self.position[1]
 
         x_overlap = abs(dx) <= (self.length + other.length) / 2
         y_overlap = abs(dy) <= (self.width + other.width) / 2
@@ -415,7 +404,7 @@ class Driver(ContinuousSpaceAgent):
             # The braking only responds to vehicles in front of each other (in the x axis direction)
             if not (self.lanes_occupied() & other.lanes_occupied()):
                 continue
-            dx = (other.pos[0] - self.pos[0]) % self.model.length
+            dx = (other.position[0] - self.position[0]) % self.model.length
 
             if 0 < dx < min_gap:
                 min_gap = dx
@@ -425,7 +414,7 @@ class Driver(ContinuousSpaceAgent):
     
     def bumper_gap(self, lead):
         """Bumper-to-bumper distance on the ring. Negative means overlapping. Moved some logic from compute_ttc here."""
-        gap = (lead.pos[0] - self.pos[0]) % self.model.length
+        gap = (lead.position[0] - self.position[0]) % self.model.length
         return gap - 0.5 * (self.length + lead.length)
     
     # Added definitions for controlling reaction time - TTC calculation
@@ -512,7 +501,7 @@ class Driver(ContinuousSpaceAgent):
             if target_lane not in other.lanes_occupied():
                 continue
 
-            dx = other.pos[0] - self.pos[0]
+            dx = other.position[0] - self.position[0]
 
             dx = (dx + self.model.length/2) % self.model.length - self.model.length/2
 
@@ -547,7 +536,7 @@ class Driver(ContinuousSpaceAgent):
 
             gap = self.bumper_gap(front)
 
-            if gap <= 0:
+            if gap <= MIN_MERGE_GAP:
                 return self.lane
 
             dv = self.velo - front.velo
@@ -562,10 +551,10 @@ class Driver(ContinuousSpaceAgent):
         # Check vehicle behind
         if rear is not None:
 
-            gap = (self.pos[0] - rear.pos[0]) % self.model.length
+            gap = (self.position[0] - rear.position[0]) % self.model.length
             gap -= 0.5 * (self.length + rear.length)
 
-            if gap <= 0:
+            if gap <= MIN_MERGE_GAP + 0.5 * rear.velo:
                 return self.lane
 
             dv = rear.velo - self.velo
