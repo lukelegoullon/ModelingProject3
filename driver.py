@@ -16,6 +16,9 @@ DUMMY_BRAKE = -1
 
 # For non threatening braking and acceleration, we will have instant driver reactions. 
 BRAKE_TRIGGER = 0.3
+
+LANE_WIDTH = 3.6576
+
 ## Braking class
 class Braking: 
     def __init__(self, init_time):
@@ -78,7 +81,7 @@ CAUTIOUS = Behavior(
     ttc_crit=6.0,
     ttc_sensitivity=1.2,
     tailgating_dist_coeff=1.5*3,
-    pass_aggro_score=20,
+    pass_aggro_score=0,
     max_accel = 4, #CHANGE
     max_brake=8, #CHANGE
     brake_coeff=6, #CHANGE
@@ -94,7 +97,7 @@ DANGEROUS = Behavior(
     ttc_crit=2.0,
     ttc_sensitivity=0.8,
     tailgating_dist_coeff=0.4*3,
-    pass_aggro_score=90,
+    pass_aggro_score=100,
     max_accel = 4, #CHANGE
     max_brake=8, #CHANGE
     brake_coeff=2, #CHANGE
@@ -138,21 +141,32 @@ class Driver(ContinuousSpaceAgent):
         # Compute acceleration
         self.accel = self.compute_acceleration(self.ttc, self.gap, self.reaction_time)
 
+        # If it is collided, set to True. This will set the car velocities to 0, keeping them as an obstacle in the road. 
+        self.collided = False
+
+        # If the car is currently switching lanes - set to True. 
+        self.switching_lanes = False
+        # if switching lanes, target_lane is the lane the car is going to currently:
+        self.target_lane = self.lane
+        # Get the amount of time to pass remaining: 
+        self.ttsl = 0
+
+
 # COMMENTED FOR MINIMUM SCOPE TEST
-        self.update_bumpers()
+        # self.update_bumpers()
 
     @staticmethod
     def mph_to_ms(mph_speed):
         ms = 0.44704 * mph_speed
         return ms
 
-    def update_bumpers(self):
+    # def update_bumpers(self):
 
-        self.front_right = self.pos + [self.travel_dir*self.length / 2, self.width/2]
-        self.front_left = self.pos + [self.travel_dir*self.length/2, -self.width/2]
+    #     self.front_right = self.pos + [self.travel_dir*self.length / 2, self.width/2]
+    #     self.front_left = self.pos + [self.travel_dir*self.length/2, -self.width/2]
 
-        self.back_right = self.pos + [-self.travel_dir*self.length/2, self.width/2]
-        self.back_left = self.pos + [-self.travel_dir*self.length/2, -self.width/2]
+    #     self.back_right = self.pos + [-self.travel_dir*self.length/2, self.width/2]
+    #     self.back_left = self.pos + [-self.travel_dir*self.length/2, -self.width/2]
 
     # Get from a point in the driver frame to the frame
     # def inv_kinematics(self,x_loc, y_loc):
@@ -168,6 +182,36 @@ class Driver(ContinuousSpaceAgent):
 
     # Every driver every time step runs this method. It computes acceleration, checks collision, decides to change lanes, etc.
     def update_state(self):
+
+        # Check if we have a collision between cars 
+        # We assume that the cars can switch lanes without getting in a collision
+        if not self.collided and not self.switching_lanes:
+            colliding_cars = self.colliding()
+
+            for car in colliding_cars:
+                car.collided = True
+                self.collided = True
+
+        # If we don't have a collision check for collisions:
+        if self.collided:
+            self.velo = 0
+            self.accel = 0
+            return 
+
+
+        # If switching lanes, continue switching lanes, else
+        if self.switching_lanes:
+            self.switch_lanes(self.target_lane)
+        else:
+            lane_to_switch = self.passing_decision()
+            if not lane_to_switch == self.lane:
+                self.switch_lanes(lane_to_switch)
+                self.braking = None
+
+        
+            
+            
+
         # Find leading vehicle
         self.lead_vehicle = self.find_leading_vehicle()
 
@@ -184,8 +228,53 @@ class Driver(ContinuousSpaceAgent):
         else:
             self.accel = accel_amt
             self.braking = None
+
+
         return
- 
+
+    # Helper function, so braking sees both cars changing lanes and cars already in the lane
+    def lanes_occupied(self):
+        return {self.lane} if self.target_lane == self.lane else {self.lane, self.target_lane}
+    
+    #Dummy function
+    def passing_decision(self):
+        return self.lane
+
+    # Only call if the decision to pass has been made. Pass the target lane found by passing_decision()
+    def switch_lanes(self, target_lane=None):
+        # front_car = self.find_leading_vehicle()
+        # leading_velo = front_car.velo
+
+        self.target_lane = target_lane
+        y_target = (self.target_lane + 0.5) * LANE_WIDTH
+        y_current = (self.lane + 0.5) * LANE_WIDTH
+        y_mid = (y_target + y_current) * 0.5
+
+        if self.switching_lanes:
+            self.ttsl = self.ttsl - self.model.time_step
+            if self.ttsl <= 0:
+                # Teleport the car 
+                self.position[1] = y_target
+                self.switching_lanes = False
+                self.lane = self.target_lane
+
+        # If it has not yet indicated that it is switching lanes
+        else:
+            self.switching_lanes = True
+            self.position[1] = y_mid
+
+            # ttsl is the time to switch lanes -- dependent on the passing aggresiveness core and ranges between 2.5 and 5 seconds
+            self.ttsl = 5-0.025*self.behavior.pass_aggro_score
+        
+
+        # Typical Lane changing speeds:
+        # Aggressive: 2-3 secs
+        # Average: 3-5 seconds
+        # Cautious 5-7 seconds
+
+
+        
+
      # Call this method each time step ONLY if we need decide to brake
     # Inputs:
     # model_time -- in the time stepping function pass model.time here
@@ -244,7 +333,7 @@ class Driver(ContinuousSpaceAgent):
     # Assume the two cars are travelling the same direction.
     # AI generated function here -- to handle torus
     def check_collision(self, other):
-        L = self.model.space.width  # Or your stored road length
+        L = self.model.length  # Or your stored road length
 
         dx = other.pos[0] - self.pos[0]
         dx = (dx + L/2) % L - L/2
@@ -275,9 +364,15 @@ class Driver(ContinuousSpaceAgent):
         for other in self.model.agents:
             if other is self:
                 continue
-            if other.lane != self.lane:
-                continue
+            # Changing to check both the occupied lanes and target lanes 
+            # if other.lane != self.lane:
+            #     continue
 
+            # If a car is switching lanes, it now checks the cars in both its current lanes and the lane it is switching into
+            # Additionally, if two cars are merging into the same lane, it checks both of these. 
+            # The braking only responds to vehicles in front of each other (in the x axis direction)
+            if not (self.lanes_occupied() & other.lanes_occupied()):
+                continue
             dx = (other.pos[0] - self.pos[0]) % self.model.length
 
             if 0 < dx < min_gap:
@@ -304,6 +399,7 @@ class Driver(ContinuousSpaceAgent):
             return gap, closing_speed, np.inf
         
         return gap, closing_speed, gap / closing_speed
+
 
         
     # Assign reaction time to driver based on TTC
